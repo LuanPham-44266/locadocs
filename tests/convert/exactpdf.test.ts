@@ -2,7 +2,7 @@ import * as docx from 'docx'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { toText } from '../../src/pdfconvert'
 import { fileOf, rawXlsx, run } from '../fixtures'
-import { pptx } from './pptx'
+import { pptx } from '../integration/pptx'
 
 // The 80 MB engine is not in git. Without `npm run fetch-lo` these tests are skipped, so CI stays light.
 const engine = Object.keys(import.meta.glob('../../src/lo.manifest.json')).length > 0

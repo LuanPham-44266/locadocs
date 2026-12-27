@@ -110,7 +110,8 @@
       return tick()
     }
     if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) swap()
-    else document.startViewTransition(swap)
+    // a 2nd change cancels the fade of the 1st, which is fine: only `ready` fails then, errors of `swap` still show
+    else document.startViewTransition(swap).ready.catch(() => {})
   }
 </script>
 

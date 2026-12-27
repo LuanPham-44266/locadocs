@@ -1,6 +1,10 @@
 # PR checks. Deploys are not here: Cloudflare builds the site and the telemetry Worker from GitHub on push to main.
 name: ci
-on: pull_request
+# Also on main: a cache saved by 1 pull request is hidden from the others, only the one saved on main is shared.
+on:
+  pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -23,8 +27,28 @@ jobs:
       - run: npm run check
       - run: npm run build
 
-  test:
+  suites:
+    name: which tests run in CI
     runs-on: ubuntu-latest
+    outputs:
+      ci: ${{ steps.list.outputs.ci }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .node-version }
+      # Writes the list from tests/suites.json to the run summary and to the matrix below.
+      - id: list
+        run: node scripts/suites.mjs
+
+  test:
+    name: test (${{ matrix.suite }})
+    needs: suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.suites.outputs.ci) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -33,8 +57,20 @@ jobs:
       # The Worker tests need drizzle-orm only, not wrangler.
       - run: npm ci --prefix telemetry --omit=dev
       # No --with-deps: the runner has the libraries already, apt would only add 20 s of fonts.
-      - run: npx playwright install chromium --only-shell
-      - run: npm test -- --coverage
+      - if: matrix.browser
+        run: npx playwright install chromium --only-shell
+      # LibreOffice for the Exact PDF tools, about 83 MB.
+      - if: matrix.engine
+        id: lo
+        uses: actions/cache@v6
+        with:
+          path: |
+            public/lo/engine
+            src/lo.manifest.json
+          key: lo-engine-${{ hashFiles('scripts/fetch-lo.mjs') }}
+      - if: matrix.engine && steps.lo.outputs.cache-hit != 'true'
+        run: npm run fetch-lo
+      - run: npm run test:${{ matrix.suite }}
       # Also when coverage is under the floor in vitest.config.ts, that is when the table matters.
       - if: ${{ !cancelled() && hashFiles('tests/.results/coverage/coverage.txt') != '' }}
         run: |
@@ -44,6 +80,8 @@ jobs:
             cat tests/.results/coverage/coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() && hashFiles('tests/.results/performance.md') != '' }}
+        run: cat tests/.results/performance.md >> "$GITHUB_STEP_SUMMARY"
 
   telemetry:
     runs-on: ubuntu-latest

@@ -118,5 +118,21 @@
     "where": "src/Home.svelte:123",
     "cause": "The home screen is a section element, and the only main element is the file viewer, which is hidden until a file opens. The static shell in index.html has the same section.",
     "was": "AssertionError: expected [] to deeply equal [ true ]"
+  },
+  {
+    "title": "2 Exact PDF conversions started at the same time: the 1st never finishes, and results can get mixed up",
+    "severity": "Medium",
+    "tests": ["CON-02", "CON-06", "CON-12", "CON-13", "CON-14", "CON-25", "CON-26", "CON-27"],
+    "where": "src/lo.ts:117",
+    "cause": "Calls shared the engine's 1 message port and the same /tmp files. The 2nd call took over the port, so the 1st one got no reply. The app runs 1 job at a time, so users could not hit it.",
+    "was": "TestTimeoutError: Test timed out in 25000ms."
+  },
+  {
+    "title": "Opening and closing a file quickly leaves an uncaught AbortError, and 1 test run in many goes red from it",
+    "severity": "Low",
+    "tests": ["CON-16"],
+    "where": "src/App.svelte:113",
+    "cause": "A new page transition cancels the one before it, which rejects its ready promise. route did not handle that.",
+    "was": "AbortError: Transition was skipped. New ViewTransition started"
   }
 ]
