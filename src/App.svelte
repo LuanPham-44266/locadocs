@@ -6,19 +6,30 @@
   import * as recent from './recent'
   import Home from './Home.svelte'
   import Motif from './Motif.svelte'
+  import Wait from './Wait.svelte'
+  import { why } from './files'
   import { confetti } from './confetti'
   import { track, uses } from './telemetry'
 
   // files picked in the static shell before this script loaded
   let { early }: { early: File[] } = $props()
 
-  let hash = $state(location.hash)
+  // the build prerenders this component in Node, where there is no location
+  const at = () => globalThis.location?.hash ?? ''
+  let hash = $state(at())
   let file = $state<File | null>(null)
   const viewing = $derived(hash === '#view' && !!file)
   let status = $state('')
+  let failed = $state(false)
   let dragging = $state(false)
   let printable = $state(false)
   let away = $state(false)
+  // decoration, so it stays out of the prerendered page and off the first paint
+  let drift = $state(false)
+  $effect(() => void (drift = true))
+  // the footer's total; plain state, because {#await} alone adds 1.5 KB of runtime to the first load
+  let runs = $state<number>()
+  uses().then((n) => (runs = n))
 
   // Starts the viewer chunk fetch the moment a file arrives; a late result for a closed file is cleaned up.
   const show =
@@ -28,6 +39,7 @@
       let cleanup: void | (() => void)
       let kind = 'none'
       status = 'Loading…'
+      failed = false
       printable = false
       kindOf(f)
         .then((k) => {
@@ -54,7 +66,8 @@
         })
         .catch((e) => {
           if (closed) return
-          status = e instanceof Error ? e.message : String(e)
+          status = why(e)
+          failed = true
           track({ kind, ok: false })
         })
       return () => {
@@ -64,7 +77,10 @@
     }
 
   // Most opened files are PDFs, the heaviest viewer, so fetch it while the picker or a drag is still open.
+  // It is a 3 MB guess, so slow and metered networks wait until a PDF really arrives.
   const warm = () => {
+    const net = (navigator as { connection?: { effectiveType: string; saveData: boolean } }).connection
+    if (net && (net.saveData || net.effectiveType !== '4g')) return
     warmEngine()
     viewers.pdf().catch(() => {})
   }
@@ -85,7 +101,7 @@
   let typed = ''
   let taps = 0
   let lastTap = 0
-  if (location.hash === '#2312') diagnostics()
+  if (at() === '#2312') diagnostics()
 
   const route = () => {
     if (location.hash === '#2312') diagnostics()
@@ -124,11 +140,12 @@
 <svelte:document onvisibilitychange={() => (away = document.hidden)} />
 
 <div class="fx float" class:away aria-hidden="true">
-  {#each ['berry', 'bow', 'heart', 'berry', 'heart', 'bow', 'berry', 'heart'] as const as m, i}<span style:--i={i}><Motif name={m} /></span>{/each}
+  {#each drift ? (['berry', 'bow', 'heart', 'berry', 'heart', 'bow', 'berry', 'heart'] as const) : [] as m, i}<span style:--i={i}>
+      <Motif name={m} />
+    </span>{/each}
 </div>
 
-<!-- header, home hero and footer mirror the static shell in index.html: keep both in step -->
-<header>
+<header class:viewing>
   <a
     class="logo"
     href="/"
@@ -140,14 +157,22 @@
       close()
     }}
   >
-    <img class="brand" src="/favicon.svg" alt="" width="28" height="28" /><b>locadocs</b>
+    <Motif name="berry" class="brand" /><b>locadocs</b>
   </a>
   {#if viewing && file}
     <span class="name" title={file.name}>{file.name}</span>
-    <span class="status" role="status">{status}</span>
-    <span class="grow"></span>
     {#if printable}<button class="btn quiet" onclick={() => window.print()}>Print / PDF</button>{/if}
-    <label class="btn quiet">Open<input class="sr" type="file" onclick={warm} onchange={(e) => open(e.currentTarget.files?.[0])} /></label>
+    <label class="btn quiet">
+      Open<input
+        class="sr"
+        type="file"
+        onclick={warm}
+        onchange={(e) => {
+          open(e.currentTarget.files?.[0])
+          e.currentTarget.value = ''
+        }}
+      />
+    </label>
     <button class="btn" onclick={close}>Close</button>
   {:else}
     <span class="grow"></span>
@@ -173,11 +198,16 @@
     <main class="sheet" hidden={!viewing} {@attach show(file)}></main>
   {/if}
 {/key}
+{#if viewing}
+  <div class="over" role="status">
+    {#if status}<Wait {failed}>{status}</Wait>{/if}
+  </div>
+{/if}
 <Home {early} {dragging} active={!viewing} onview={open} />
 
 <footer>
   <p>
-    {#await uses()}made with love{:then n}{#if n != null}Thank you for <b>{n.toLocaleString()}</b> conversion{n === 1 ? '' : 's'} ♡{:else}made with love{/if}{/await}
+    {#if runs != null}Thank you for <b>{runs.toLocaleString()}</b> conversion{runs === 1 ? '' : 's'} ♡{:else}made with love{/if}
   </p>
   <p class="small">
     <a href="https://github.com/k1enn/locadocs" target="_blank" rel="noopener noreferrer">GitHub</a> ♡
@@ -187,21 +217,18 @@
 
 <style>
   .name {
+    flex: 1 1 2rem;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--cocoa-soft);
   }
-  .status:empty {
-    display: none;
-  }
-  .status {
-    flex: none;
-    padding: 0 0.8em;
-    border-radius: 999px;
-    background: var(--butter);
-    font-size: 0.9rem;
+  /* sits over the blank sheet; viewers own everything inside it */
+  .over {
+    position: fixed;
+    inset: 30% 14px auto;
+    pointer-events: none;
   }
 
   main {
@@ -217,6 +244,16 @@
   }
   main > :global(:first-child) {
     margin-top: 0;
+  }
+  /* prose keeps a readable line, the same width as the exported HTML */
+  main:global([data-kind='md']) {
+    padding-inline: max(28px, calc(50% - 23rem));
+  }
+  @media (max-width: 640px) {
+    main,
+    main:global([data-kind='md']) {
+      padding: 18px 16px;
+    }
   }
 
   .float :global(.motif) {
@@ -254,20 +291,20 @@
     }
   }
 
-  /* viewer output: markdown, text, tables, docx */
-  main :global(:is(h1, h2, h3)) {
+  /* viewer output we lay out ourselves; Word, PowerPoint and PDF pages keep the look of the file */
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(:is(h1, h2, h3)) {
     color: var(--berry-ink);
     line-height: 1.3;
   }
-  main :global(h2:not(:first-child)) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(h2:not(:first-child)) {
     margin-top: 2rem;
   }
-  main :global(pre),
-  main :global(code) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(pre),
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(code) {
     font-family: ui-monospace, monospace;
     font-size: 0.9em;
   }
-  main :global(pre) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(pre) {
     margin: 0;
     padding: 1rem 1.2rem;
     border-radius: 14px;
@@ -275,42 +312,49 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  main :global(:not(pre) > code) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(:not(pre) > code) {
     padding: 0.1em 0.4em;
     border-radius: 6px;
     background: var(--pink-50);
   }
-  main :global(blockquote) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(blockquote) {
     margin: 1rem 0;
-    padding: 0.2rem 1rem;
-    border-left: 4px solid var(--pink-200);
+    padding: 0.2rem 1.2rem;
+    border: 2px solid var(--pink-100);
     background: var(--pink-50);
-    border-radius: 0 12px 12px 0;
+    border-radius: 14px;
   }
-  main :global(img) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(img) {
     max-width: 100%;
     border-radius: 12px;
   }
-  main :global(hr) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(hr) {
     border: 0;
     border-top: 2px dotted var(--pink-200);
   }
-  main :global(table) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(table) {
     border-collapse: collapse;
     font-size: 0.92rem;
+    font-variant-numeric: tabular-nums;
   }
-  main :global(td) {
+  main > :global(table:not(:first-child)) {
+    margin-top: 1rem;
+  }
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(:is(th, td)) {
     padding: 4px 10px;
     border: 1px solid var(--pink-100);
   }
-  main :global(tr:first-child td) {
+  /* Markdown tables have a real head; CSV and Excel ones use their first row */
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(:is(th, table:not(:has(th)) tr:first-child td)) {
+    position: sticky;
+    top: 0;
     background: var(--pink-100);
     font-weight: 700;
   }
-  main :global(tr:nth-child(2n + 3) td) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(tr:nth-child(2n + 3) td) {
     background: var(--cream);
   }
-  main :global(caption) {
+  main:global(:where(:not([data-kind='docx'], [data-kind='pptx'], [data-kind='pdf']))) :global(caption) {
     caption-side: bottom;
     padding-top: 0.5rem;
     color: var(--cocoa-soft);

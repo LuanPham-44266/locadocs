@@ -2,7 +2,7 @@ import { degrees } from '@cantoo/pdf-lib'
 import { strFromU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { Kind } from '../../src/kind'
-import { reencode } from '../../src/imagekit'
+import { reencode, warmAvif } from '../../src/imagekit'
 import { toImages } from '../../src/pdfconvert'
 import { merge } from '../../src/pdfkit'
 import { viewers } from '../../src/viewers'
@@ -62,6 +62,23 @@ describe('Image conversion', () => {
       await expect(reencode(image(), 'avif')).rejects.toThrow('out of memory')
       expect(stop).toHaveBeenCalledTimes(1)
     })
+  })
+  // last, because the kept worker would serve the tests above
+  test('ENC-31 | AVIF picked, then 2 images in a row | both convert in the 1 worker that picking started', async () => {
+    const made = vi.fn()
+    const Real = Worker
+    vi.stubGlobal(
+      'Worker',
+      class extends Real {
+        constructor(...a: ConstructorParameters<typeof Real>) {
+          made()
+          super(...a)
+        }
+      },
+    )
+    warmAvif()
+    for (const n of [1, 2]) expect([n, (await reencode(image(), 'avif')).type]).toEqual([n, 'image/avif'])
+    expect(made).toHaveBeenCalledTimes(1)
   })
 })
 

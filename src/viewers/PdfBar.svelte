@@ -5,7 +5,7 @@
   import { usePageEdit } from '@embedpdf/svelte/page-edit'
   import { useHistory, useHistoryState } from '@embedpdf/svelte/history'
   import { useRedaction, useRedactionState } from '@embedpdf/svelte/redaction'
-  import { rename, save } from '../files'
+  import { rename, save, why } from '../files'
 
   let { name }: { name: string } = $props()
 
@@ -32,7 +32,7 @@
   const marks = useRedactionState()
 
   let note = $state('')
-  const go = (p: Promise<unknown>) => p.then(() => (note = '')).catch((e) => (note = e instanceof Error ? e.message : String(e)))
+  const go = (p: Promise<unknown>) => p.then(() => (note = '')).catch((e) => (note = why(e)))
 
   const i = $derived(view.currentPageIndex)
   const page = $derived(pages.current[i]?.ref)
@@ -51,53 +51,54 @@
 </script>
 
 <div class="bar" role="toolbar" aria-label="PDF tools">
-  <span class="group">
-    <button class="pill" title="Zoom out" aria-label="Zoom out" disabled={!stage.canZoomOut()} onclick={() => stage.zoomOut()}>−</button>
-    <span class="zoom">{Math.round(view.zoomLevel * 100)}%</span>
-    <button class="pill" title="Zoom in" aria-label="Zoom in" disabled={!stage.canZoomIn()} onclick={() => stage.zoomIn()}>+</button>
-  </span>
+  <div class="tools">
+    <span class="group">
+      <button class="pill" title="Zoom out" aria-label="Zoom out" disabled={!stage.canZoomOut()} onclick={() => stage.zoomOut()}>−</button>
+      <span class="zoom">{Math.round(view.zoomLevel * 100)}%</span>
+      <button class="pill" title="Zoom in" aria-label="Zoom in" disabled={!stage.canZoomIn()} onclick={() => stage.zoomIn()}>+</button>
+    </span>
 
-  <span class="group">
-    <span class="zoom">p {i + 1}/{count}</span>
-    <button class="pill" title="Rotate page" disabled={!page} onclick={() => go(pageEdit.rotateBy([page!], 90))}>↻ Rotate</button>
-    <button
-      class="pill"
-      title="Move page up"
-      aria-label="Move page up"
-      disabled={!page || i === 0}
-      onclick={() => go(pageEdit.reorder([page!], { before: pages.current[i - 1].ref }))}
-    >
-      ↑
-    </button>
-    <button
-      class="pill"
-      title="Move page down"
-      aria-label="Move page down"
-      disabled={!page || i >= count - 1}
-      onclick={() => go(pageEdit.reorder([page!], { after: pages.current[i + 1].ref }))}
-    >
-      ↓
-    </button>
-    <button class="pill" title="Delete page" disabled={!page || count < 2} onclick={() => go(pageEdit.delete([page!]))}>✕ Delete</button>
-  </span>
+    <span class="group">
+      <span class="zoom">p {i + 1}/{count}</span>
+      <button class="pill" title="Rotate page" disabled={!page} onclick={() => go(pageEdit.rotateBy([page!], 90))}>↻ Rotate</button>
+      <button
+        class="pill"
+        title="Move page up"
+        aria-label="Move page up"
+        disabled={!page || i === 0}
+        onclick={() => go(pageEdit.reorder([page!], { before: pages.current[i - 1].ref }))}
+      >
+        ↑
+      </button>
+      <button
+        class="pill"
+        title="Move page down"
+        aria-label="Move page down"
+        disabled={!page || i >= count - 1}
+        onclick={() => go(pageEdit.reorder([page!], { after: pages.current[i + 1].ref }))}
+      >
+        ↓
+      </button>
+      <button class="pill" title="Delete page" disabled={!page || count < 2} onclick={() => go(pageEdit.delete([page!]))}>✕ Delete</button>
+    </span>
 
-  <span class="group" role="radiogroup" aria-label="Tool">
-    {#each modes as [id, label] (id)}
-      <button class="pill mode" role="radio" aria-checked={tool.activeToolId === id} onclick={() => interaction.activateTool(id)}>{label}</button>
-    {/each}
-    {#if marks.pendingCount}
-      <button class="pill danger" disabled={marks.applying} onclick={apply}>Apply {marks.pendingCount} redaction{marks.pendingCount > 1 ? 's' : ''}</button>
-    {/if}
-  </span>
+    <span class="group" role="radiogroup" aria-label="Tool">
+      {#each modes as [id, label] (id)}
+        <button class="pill mode" role="radio" aria-checked={tool.activeToolId === id} onclick={() => interaction.activateTool(id)}>{label}</button>
+      {/each}
+      {#if marks.pendingCount}
+        <button class="pill danger" disabled={marks.applying} onclick={apply}>Apply {marks.pendingCount} redaction{marks.pendingCount > 1 ? 's' : ''}</button>
+      {/if}
+    </span>
 
-  <span class="group">
-    <button class="pill" title="Undo" aria-label="Undo" disabled={!past.canUndo} onclick={() => history.undo()}>↶</button>
-    <button class="pill" title="Redo" aria-label="Redo" disabled={!past.canRedo} onclick={() => history.redo()}>↷</button>
-  </span>
+    <span class="group">
+      <button class="pill" title="Undo" aria-label="Undo" disabled={!past.canUndo} onclick={() => history.undo()}>↶</button>
+      <button class="pill" title="Redo" aria-label="Redo" disabled={!past.canRedo} onclick={() => history.redo()}>↷</button>
+    </span>
+  </div>
 
-  {#if note}<span class="note" role="alert">{note}</span>{/if}
-  <span class="grow"></span>
   <button class="btn" onclick={download}>Save</button>
+  {#if note}<span class="note" role="alert">{note}</span>{/if}
 </div>
 
 <style>
@@ -113,7 +114,28 @@
     border-bottom: 2px solid var(--pink-100);
     font-size: 0.9rem;
   }
+  .tools {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  /* narrow: 1 row to swipe, fading out where more tools wait; Save stays in place */
+  @media (max-width: 720px) {
+    .bar {
+      padding: 6px 10px 8px;
+    }
+    .tools {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      padding-right: 28px;
+      scrollbar-width: none;
+      mask-image: linear-gradient(to left, transparent, #000 28px);
+    }
+  }
   .group {
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -132,6 +154,7 @@
   }
   .pill {
     min-width: 2em;
+    white-space: nowrap;
     padding: 0.15em 0.8em;
     border: 0;
     border-radius: 999px;
@@ -145,7 +168,7 @@
       transform 0.12s,
       background 0.12s;
   }
-  .pill:hover:not(:disabled) {
+  .pill:hover:not(:disabled, [aria-checked='true'], .danger) {
     transform: translateY(-1px);
     background: var(--pink-100);
   }
@@ -168,11 +191,9 @@
     font-variant-numeric: tabular-nums;
   }
   .note {
-    padding: 0 0.8em;
-    border-radius: 999px;
+    flex-basis: 100%;
+    padding: 0.1em 0.8em;
+    border-radius: 14px;
     background: var(--butter);
-  }
-  .grow {
-    flex: 1;
   }
 </style>

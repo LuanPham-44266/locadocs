@@ -8,7 +8,7 @@
   "mutate": [
     "src/{kind,files,convert,pdfkit,pdfconvert,recent,telemetry}.ts",
     "src/imagekit.ts:1-12",
-    "src/imagekit.ts:14-51",
+    "src/imagekit.ts:14-84",
     "src/viewers/{csv,docx,image,index,md,pptx,table,text,xlsx}.ts",
     "telemetry/index.ts"
   ],

@@ -92,7 +92,7 @@ The build targets Cloudflare Pages. `npm run build` also writes `dist/_headers`,
 
 ## Tech stack
 
-- **Svelte 5 + Vite:** single page app, no router library. `index.html` carries a static copy of the home page with its CSS inlined, so it paints before any script loads
+- **Svelte 5 + Vite:** single page app, no router library. the build prerenders the home page into `index.html` with its CSS inlined, so it paints before any script loads
 - **PDFium** via [embedpdf](https://github.com/embedpdf/embed-pdf-viewer): PDF viewer, editing, and PDF to Word, image and text exports
 - **pdf-lib:** merge, split, and images to PDF
 - **LibreOffice WASM** ([ZetaOffice](https://zetaoffice.net)): Exact PDF, run in a hidden iframe
