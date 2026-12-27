@@ -1,13 +1,12 @@
 import type { Kind } from './kind'
 import { htmlPage, rename } from './files'
-import { FORMATS, reencode } from './imagekit'
+import { FORMATS, reencode, warmAvif } from './imagekit'
 import { warmEngine } from './viewers'
 
 export type Tag = 'PDF' | 'Office' | 'Images' | 'Data'
 export type Job = {
   id: string
   title: string
-  note: string
   tag: Tag
   from: Kind[]
   to: string
@@ -33,6 +32,10 @@ const each = (fn: (f: File, tick: Tick) => Promise<File | File[]>) => async (fil
 const pdfconvert = () => import('./pdfconvert')
 const pdfkit = () => import('./pdfkit')
 const warmKit = () => pdfkit().catch(() => {})
+const warmRead = () => {
+  warmEngine()
+  pdfconvert().catch(() => {})
+}
 // An empty result means the user declined the engine download, so stop instead of asking again per file.
 const exact = async (files: File[], tick: Tick) => {
   const { exactPdf } = await import('./lo')
@@ -44,7 +47,6 @@ const exact = async (files: File[], tick: Tick) => {
   }
   return out
 }
-const LO = 'Pixel exact, made by LibreOffice. It downloads once, then works offline.'
 const docxHtml = async (f: File) => {
   const { value } = await (await import('mammoth')).default.convertToHtml({ arrayBuffer: await f.arrayBuffer() })
   const { body } = new DOMParser().parseFromString(value, 'text/html')
@@ -63,37 +65,33 @@ export const jobs: Job[] = [
   {
     id: 'pdf-word',
     title: 'PDF to Word',
-    note: 'Editable text with headings and styles. Scanned PDFs have no text.',
     tag: 'PDF',
     from: ['pdf'],
     to: 'DOCX',
-    warm: warmEngine,
+    warm: warmRead,
     run: each(async (f, tick) => (await pdfconvert()).toWord(f, tick)),
   },
   {
     id: 'pdf-images',
     title: 'PDF to images',
-    note: 'Every page as a sharp PNG, zipped when there are many.',
     tag: 'PDF',
     from: ['pdf'],
     to: 'PNG',
-    warm: warmEngine,
+    warm: warmRead,
     run: each(async (f, tick) => (await pdfconvert()).toImages(f, tick)),
   },
   {
     id: 'pdf-text',
     title: 'PDF to text',
-    note: 'Plain text, page by page.',
     tag: 'PDF',
     from: ['pdf'],
     to: 'TXT',
-    warm: warmEngine,
+    warm: warmRead,
     run: each(async (f, tick) => (await pdfconvert()).toText(f, tick)),
   },
   {
     id: 'merge',
     title: 'Merge PDFs',
-    note: 'Joins PDFs and images into 1 PDF, in the order u add them.',
     tag: 'PDF',
     from: ['pdf', 'image'],
     to: 'PDF',
@@ -103,7 +101,6 @@ export const jobs: Job[] = [
   {
     id: 'split',
     title: 'Split PDF',
-    note: 'Every page becomes its own PDF.',
     tag: 'PDF',
     from: ['pdf'],
     to: 'PDF',
@@ -111,13 +108,12 @@ export const jobs: Job[] = [
     run: each(async (f, tick) => (await pdfkit()).split(f, tick)),
   },
 
-  { id: 'word-pdf', title: 'Word to PDF', note: LO, tag: 'Office', from: ['docx'], to: 'PDF', run: exact },
-  { id: 'excel-pdf', title: 'Excel to PDF', note: LO, tag: 'Office', from: ['xlsx'], to: 'PDF', run: exact },
-  { id: 'ppt-pdf', title: 'PowerPoint to PDF', note: LO, tag: 'Office', from: ['pptx'], to: 'PDF', run: exact },
+  { id: 'word-pdf', title: 'Word to PDF', tag: 'Office', from: ['docx'], to: 'PDF', run: exact },
+  { id: 'excel-pdf', title: 'Excel to PDF', tag: 'Office', from: ['xlsx'], to: 'PDF', run: exact },
+  { id: 'ppt-pdf', title: 'PowerPoint to PDF', tag: 'Office', from: ['pptx'], to: 'PDF', run: exact },
   {
     id: 'word-html',
     title: 'Word to HTML',
-    note: 'A clean web page from ur document.',
     tag: 'Office',
     from: ['docx'],
     to: 'HTML',
@@ -126,7 +122,6 @@ export const jobs: Job[] = [
   {
     id: 'word-md',
     title: 'Word to Markdown',
-    note: 'Headings, lists and links as Markdown.',
     tag: 'Office',
     from: ['docx'],
     to: 'MD',
@@ -139,7 +134,6 @@ export const jobs: Job[] = [
   {
     id: 'excel-csv',
     title: 'Excel to CSV',
-    note: '1 CSV per sheet.',
     tag: 'Office',
     from: ['xlsx'],
     to: 'CSV',
@@ -151,7 +145,6 @@ export const jobs: Job[] = [
   {
     id: 'excel-json',
     title: 'Excel to JSON',
-    note: 'Every sheet as rows of values.',
     tag: 'Office',
     from: ['xlsx'],
     to: 'JSON',
@@ -164,7 +157,6 @@ export const jobs: Job[] = [
   {
     id: 'csv-excel',
     title: 'CSV to Excel',
-    note: 'Numbers stay numbers.',
     tag: 'Data',
     from: ['csv'],
     to: 'XLSX',
@@ -176,7 +168,6 @@ export const jobs: Job[] = [
   {
     id: 'csv-json',
     title: 'CSV to JSON',
-    note: 'The first row names the fields.',
     tag: 'Data',
     from: ['csv'],
     to: 'JSON',
@@ -185,7 +176,6 @@ export const jobs: Job[] = [
   {
     id: 'md-html',
     title: 'Markdown to HTML',
-    note: 'A styled web page, ready to share.',
     tag: 'Data',
     from: ['md'],
     to: 'HTML',
@@ -195,7 +185,6 @@ export const jobs: Job[] = [
   {
     id: 'img-pdf',
     title: 'Images to PDF',
-    note: 'All images in 1 PDF, 1 per page.',
     tag: 'Images',
     from: ['image'],
     to: 'PDF',
@@ -207,10 +196,10 @@ export const jobs: Job[] = [
     return {
       id: `img-${ext}`,
       title: `Image to ${ext.toUpperCase()}`,
-      note: 'Same size, quality 80. Fine tune it in View.',
       tag: 'Images',
       from: ['image'],
       to: ext.toUpperCase(),
+      warm: format === 'avif' ? warmAvif : undefined,
       run: each((f) => reencode(f, format)),
     }
   }),

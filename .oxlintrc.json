@@ -1,0 +1,6 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": [".claude"],
+  "jsPlugins": ["./scripts/lint.mjs"],
+  "overrides": [{ "files": ["src/**/*.{ts,svelte}"], "rules": { "locadocs/light-first-load": "error", "locadocs/slim-pdf-lib": "error" } }]
+}

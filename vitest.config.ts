@@ -1,6 +1,7 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
+import vite from './vite.config'
 
 export default defineConfig({
   test: {
@@ -16,7 +17,9 @@ export default defineConfig({
       { test: { name: 'unit', environment: 'node', include: ['tests/unit/**/*.test.ts'] } },
       {
         plugins: [svelte()],
-        optimizeDeps: { exclude: ['@jsquash/avif'] },
+        // the tests run the swapped viewer libraries, as they ship
+        resolve: vite.resolve,
+        optimizeDeps: vite.optimizeDeps,
         // Same isolation as production, so AVIF threads and LibreOffice run the real path.
         server: { headers: { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } },
         test: {

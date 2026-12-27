@@ -1,3 +1,4 @@
+import workerUrl from '@embedpdf/engine/workers/embedpdf-worker.js?url'
 import type { Kind } from '../kind'
 
 // Every viewer owns its library and fills `el`; the cleanup it returns runs when the file closes.
@@ -15,10 +16,23 @@ export const viewers: Record<Kind, () => Promise<Viewer>> = {
   image: () => import('./image'),
 }
 
+// The engine's worker script downloads beside ./pdfium instead of after it.
+let worker: Worker | undefined
+export const engineWorker = () => {
+  if (!worker) {
+    worker = new Worker(workerUrl, { type: 'module' })
+    worker.onerror = () => (worker = undefined)
+  }
+  return worker
+}
+
 // PDFium is 3 MB of wasm: boot it while the user is still picking a file. Errors resurface on the real open.
 let booting: Promise<void> | undefined
-export const warmEngine = () =>
-  (booting ??= import('./pdfium').then(
+export const warmEngine = () => {
+  if (booting) return booting
+  engineWorker()
+  return (booting = import('./pdfium').then(
     (m) => m.engine.warmup(),
     () => (booting = undefined),
   ))
+}

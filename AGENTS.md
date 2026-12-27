@@ -46,7 +46,7 @@ To add a convert tool, add 1 entry to `jobs`. To add a file type, add it to `src
 
 ## Easy to break
 
-- `index.html` holds a static copy of the shell from `App.svelte` and `Home.svelte`. Change both together.
+- The build prerenders `App.svelte` into `index.html` and `main.ts` hydrates it. Code that runs while `App` or `Home` start must not touch `location`, `document` or `window` without a guard.
 - LibreOffice has 1 message port, so jobs run files one after another. Do not make `each` or `exact` parallel.
 - The Worker checks the exact fields of each event. Change `src/telemetry.ts` and `telemetry/index.ts` together.
 - After a change to `telemetry/schema.ts`, run `npm run generate` in `telemetry/` and commit the migration. CI fails without it. The trigger in `drizzle/0001_total.sql` is written by hand.

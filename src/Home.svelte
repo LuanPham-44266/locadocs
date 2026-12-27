@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import { jobs } from './convert'
   import { kindOf, type Kind } from './kind'
-  import { bytes, save } from './files'
+  import { bytes, save, why } from './files'
   import { confetti } from './confetti'
   import Motif from './Motif.svelte'
   import { track } from './telemetry'
@@ -22,6 +22,10 @@
   let progress = $state<{ frac: number; label: string } | null>(null)
   let recents = $state<recent.Recent[]>([])
 
+  // the same 4 tints as the list of kinds on the empty screen; pink is the default
+  const tint: Record<string, string> = { docx: 'mint', csv: 'mint', tsv: 'mint', xlsx: 'butter', txt: 'butter', json: 'butter', xml: 'butter', log: 'butter' }
+  for (const e of ['pptx', 'png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'svg']) tint[e] = 'latte'
+
   const byId = new Map(jobs.map((j) => [j.id, j]))
   const joiner = byId.get('merge')!
   // the joiner takes many files at once, so it is the merge switch, not a per file choice
@@ -29,6 +33,8 @@
   const canMerge = $derived(rows.length > 1 && rows.every((r) => joiner.from.includes(r.kind)))
   const merging = $derived(merge && canMerge)
   const todo = $derived(merging ? rows.length : rows.filter((r) => r.to && r.state !== 'done').length)
+  // from the first convert on, the page keeps the height of the screen and the list scrolls inside it
+  const fit = $derived(busy || rows.some((r) => r.state === 'done' || r.state === 'error'))
   // a quarter of the bar per line, so the words move as the work does
   const cute = ['Picking strawberries…', 'Washing them gently…', 'Whipping the cream…', 'Tying the bow…']
 
@@ -42,7 +48,8 @@
     if (active) refresh()
   })
 
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+  // made on first use: it costs over a quarter of the startup script time, and only the recent list needs it
+  let rtf: Intl.RelativeTimeFormat | undefined
   const ago = (t: number) => {
     const s = (t - Date.now()) / 1000
     for (const [unit, n] of [
@@ -50,7 +57,7 @@
       ['hour', 3600],
       ['minute', 60],
     ] as const)
-      if (-s >= n) return rtf.format(Math.round(s / n), unit)
+      if (-s >= n) return (rtf ??= new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })).format(Math.round(s / n), unit)
     return 'just now'
   }
 
@@ -91,7 +98,7 @@
         // an empty result means the user declined the engine download, so the row stays ready to retry
         for (const r of b.rows) r.state = out.length ? 'done' : 'ready'
       } catch (e) {
-        for (const r of b.rows) [r.state, r.err] = ['error', e instanceof Error ? e.message : String(e)]
+        for (const r of b.rows) [r.state, r.err] = ['error', why(e)]
       } finally {
         track({ job: job.id, ok, ms: Math.round(performance.now() - t0), n: b.rows.length })
       }
@@ -104,6 +111,12 @@
     }
     // a view only row has nothing to convert, so it never gets done
     finished = outs.length > 0 && rows.every((r) => r.state === 'done' || !r.to)
+  }
+
+  // clearing the input lets the same file be picked again after its row was removed
+  const pick = (e: Event & { currentTarget: HTMLInputElement }) => {
+    add(e.currentTarget.files)
+    e.currentTarget.value = ''
   }
 
   const reset = () => {
@@ -119,22 +132,28 @@
   }}
 />
 
-<!-- the empty state mirrors the static shell in index.html: keep both in step -->
-<main class="sheet home" hidden={!active}>
+{#snippet chip(name: string)}
+  {@const ext = name.split('.').pop()!.toLowerCase()}
+  <span class="chip {tint[ext] ?? ''}">{ext}</span>
+{/snippet}
+{#snippet named(f: File)}
+  {@render chip(f.name)}
+  <span class="file"><span class="fname">{f.name}</span><small>{bytes(f.size)}</small></span>
+{/snippet}
+
+<main class="sheet home" class:fit hidden={!active}>
   <div class="hero">
-    <h1>Convert &amp; view anything ♡</h1>
+    <h1>Convert &amp; view anything&nbsp;♡</h1>
     <p class="lede">PDF, Word, Excel, PowerPoint, images and more. Files never leave ur device.</p>
   </div>
 
   {#if finished}
-    <div class="box">
-      <p class="big ready">{outs.length > 1 ? `Your ${outs.length} files are ready` : 'Your file is ready'} ♡</p>
+    <div class="box ready">
+      <p class="big"><Motif name="berry" class="hop" /> {outs.length > 1 ? `Your ${outs.length} files are ready` : 'Your file is ready'} ♡</p>
       <ul class="files done">
         {#each outs as f, i (f)}
           <li style:--i={i}>
-            <span class="chip">{f.name.split('.').pop()}</span>
-            <span class="fname">{f.name}</span>
-            <span class="meta">{bytes(f.size)}</span>
+            {@render named(f)}
             <button class="btn quiet sm" onclick={() => save([f])}>Save again</button>
           </li>
         {/each}
@@ -142,61 +161,65 @@
       <button class="btn go" onclick={reset}>Convert more</button>
     </div>
   {:else if rows.length}
-    <div class="box">
+    <div class="box" class:over={dragging && !busy}>
       <ul class="files rows">
         {#each rows as r, i (r)}
           {@const opts = choices(r.kind)}
-          <li class:busy={r.state === 'busy'}>
-            <span class="chip">{r.file.name.split('.').pop()}</span>
-            <span class="fname">{r.file.name}<small>{bytes(r.file.size)}</small></span>
-            {#if r.state === 'done'}
-              <span class="ok">Done ♡</span>
-            {:else if r.state === 'busy'}
-              <span class="spin"><Motif name="berry" /></span>
-            {:else if merging}
-              <span class="meta">into 1 PDF</span>
-            {:else if opts.length}
-              <label class="to">
-                to
-                <select bind:value={r.to} disabled={busy} onchange={() => byId.get(r.to)?.warm?.()}>
-                  {#each opts as j (j.id)}<option value={j.id}>{j.to} · {j.title}</option>{/each}
-                </select>
-              </label>
-            {:else}
-              <span class="meta">view only</span>
-            {/if}
+          <li class:busy={r.state === 'busy'} class:error={r.state === 'error'}>
+            {@render named(r.file)}
+            <span class="act">
+              {#if r.state === 'done'}
+                <span class="ok">Done ♡</span>
+              {:else if r.state === 'busy'}
+                <span class="spin"><Motif name="berry" /></span>
+              {:else if merging}
+                <span class="meta">into 1 PDF</span>
+              {:else if opts.length}
+                <label class="to">
+                  to
+                  <select bind:value={r.to} disabled={busy} onchange={() => byId.get(r.to)?.warm?.()}>
+                    {#each opts as j (j.id)}<option value={j.id}>{j.to} · {j.title}</option>{/each}
+                  </select>
+                </label>
+              {:else}
+                <span class="meta">view only</span>
+              {/if}
+            </span>
             <button class="btn quiet sm" onclick={() => onview(r.file)}>View</button>
             <button class="x" aria-label="Remove {r.file.name}" disabled={busy} onclick={() => rows.splice(i, 1)}>×</button>
-            {#if r.err}<span class="rerr">{r.err}</span>{/if}
+            {#if r.err}<span class="rerr">Could not convert this file: {r.err}</span>{/if}
           </li>
         {/each}
       </ul>
-      <div class="actions">
-        <label class="btn quiet">+ Add files<input class="sr" type="file" multiple disabled={busy} onchange={(e) => add(e.currentTarget.files)} /></label>
-        {#if canMerge}<label class="merge"><input type="checkbox" bind:checked={merge} disabled={busy} /> Merge into 1 PDF</label>{/if}
-        <span class="grow"></span>
-        <button class="btn go" disabled={busy || !todo} onclick={(e) => run(e.currentTarget)}>
-          {merging ? 'Merge' : 'Convert'}
-          {todo} file{todo === 1 ? '' : 's'} →
-        </button>
+      <div class="dock">
+        <div class="actions">
+          <label class="btn quiet">+ Add files<input class="sr" type="file" multiple disabled={busy} onchange={pick} /></label>
+          {#if canMerge}<label class="merge"><input type="checkbox" bind:checked={merge} disabled={busy} /> Merge into 1 PDF</label>{/if}
+          <span class="grow"></span>
+          <button class="btn go" disabled={busy || !todo} onclick={(e) => run(e.currentTarget)}>
+            {merging ? 'Merge' : 'Convert'}
+            {todo} file{todo === 1 ? '' : 's'} →
+          </button>
+        </div>
+        {#if progress}
+          <label class="progress">
+            <span class="plabel">{cute[Math.min(3, Math.floor(progress.frac * 4))]}</span>
+            <span class="pct" aria-hidden="true">{Math.round(progress.frac * 100)}%</span>
+            <span class="track">
+              <progress max="1" value={progress.frac}></progress>
+              <span class="rider" style:left="{progress.frac * 100}%"><Motif name="berry" /></span>
+            </span>
+            <span class="sub">{progress.label}</span>
+            {#if !progress.frac}<span class="sub slow">Still loading the tool. It downloads once, then opens right away.</span>{/if}
+          </label>
+        {/if}
       </div>
-      {#if progress}
-        <label class="progress">
-          <span class="plabel">{cute[Math.min(3, Math.floor(progress.frac * 4))]}</span>
-          <span class="pct" aria-hidden="true">{Math.round(progress.frac * 100)}%</span>
-          <span class="track">
-            <progress max="1" value={progress.frac}></progress>
-            <span class="rider" style:left="{progress.frac * 100}%"><Motif name="berry" /></span>
-          </span>
-          <span class="sub">{progress.label}</span>
-        </label>
-      {/if}
     </div>
   {:else}
     <div class="drop" class:over={dragging}>
-      <img class="hop" src="/favicon.svg" alt="" width="72" height="72" />
+      <Motif name="berry" class="hop" />
       <p class="big">{dragging ? 'Let go, I got it ♡' : 'Drop files here'}</p>
-      <p>or <label class="btn">Choose files<input class="sr" type="file" multiple onchange={(e) => add(e.currentTarget.files)} /></label></p>
+      <p>or <label class="btn">Choose files<input class="sr" type="file" multiple onchange={pick} /></label></p>
       <ul class="kinds">
         <li>PDF</li>
         <li>Word</li>
@@ -215,7 +238,7 @@
           {#each recents as r (r.key)}
             <li>
               <button class="open" title="View {r.name}" onclick={() => onview(r.file)}>
-                <span class="chip">{r.name.split('.').pop()}</span>
+                {@render chip(r.name)}
                 <span class="fname">{r.name}</span>
                 <span class="meta">{bytes(r.size)} · {ago(r.at)}</span>
               </button>
@@ -236,9 +259,16 @@
     display: flex;
     flex-direction: column;
     gap: 0.8rem;
+    border-radius: 14px;
     animation: rise 0.4s var(--spring) backwards;
   }
-  button:not(:global(.btn)) {
+  .box.over {
+    outline: 3px dashed var(--berry);
+    outline-offset: 8px;
+  }
+  .x,
+  .link,
+  .open {
     font: inherit;
     color: inherit;
     background: none;
@@ -249,35 +279,40 @@
     margin: 0;
     padding: 0;
     list-style: none;
+    display: grid;
+    gap: 0.5rem;
   }
   .files li {
-    display: flex;
+    display: grid;
     align-items: center;
-    gap: 0.7rem;
-    padding: 0.3rem 0.6rem;
-    border-radius: 14px;
-  }
-  .files li:hover {
-    background: var(--pink-50);
-  }
-  .rows li {
-    flex-wrap: wrap;
-    padding: 0.55rem 0.7rem;
+    gap: 0.3rem 0.7rem;
+    padding: 0.5rem 0.7rem;
     border: 2px solid var(--pink-100);
+    border-radius: 14px;
     background: #fff;
     animation: rise 0.35s var(--spring) backwards;
     transition: border-color 0.2s;
   }
-  .rows li + li {
-    margin-top: 0.5rem;
+  .files li:hover {
+    border-color: var(--pink-200);
+  }
+  .rows li {
+    grid-template-columns: 3.6rem minmax(0, 1fr) auto auto 2rem;
   }
   .rows li.busy {
     border-color: var(--berry);
   }
+  .rows li.error {
+    border-color: var(--berry-ink);
+    background: var(--pink-50);
+  }
   .chip {
     flex: none;
-    min-width: 3.6em;
-    padding: 0.1em 0.9em;
+    width: 3.6rem;
+    padding: 0.1em 0.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     border-radius: 999px;
     background: var(--pink-100);
     text-align: center;
@@ -285,27 +320,29 @@
     font-weight: 700;
     text-transform: uppercase;
   }
+  .mint {
+    background: var(--mint);
+  }
+  .butter {
+    background: var(--butter);
+  }
+  .latte {
+    background: var(--latte);
+  }
+  .file {
+    min-width: 0;
+    line-height: 1.4;
+  }
   .fname {
+    display: block;
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* on narrow screens the format picker wraps below the name instead of squeezing it */
-  .rows .fname {
-    flex-basis: 8rem;
-  }
-  @media (max-width: 520px) {
-    .rows :is(.to, .sm, .meta) {
-      order: 1;
-    }
-    .rows .rerr {
-      order: 2;
-    }
-  }
-  .fname small {
-    margin-left: 0.6em;
+  .file small {
+    display: block;
     font-size: 0.8rem;
     color: var(--cocoa-soft);
   }
@@ -318,14 +355,26 @@
     flex: none;
     width: 2rem;
     height: 2rem;
+    padding: 0;
     border-radius: 50%;
     font-size: 1.2rem;
     line-height: 1;
     color: var(--cocoa-soft);
+    transition: background 0.15s;
   }
-  .x:hover,
+  .x:hover:not(:disabled) {
+    background: var(--pink-100);
+  }
+  .x:hover:not(:disabled),
   .link:hover {
     color: var(--berry-ink);
+  }
+  .x:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .act {
+    justify-self: end;
   }
   .to {
     display: flex;
@@ -334,8 +383,10 @@
     font-size: 0.85rem;
     color: var(--cocoa-soft);
   }
+  /* 1 width for every row, so the pickers line up */
   select {
-    max-width: 15rem;
+    width: 13.8rem;
+    min-width: 0;
     padding: 0.2em 0.6em;
     border: 2px solid var(--pink-200);
     border-radius: 999px;
@@ -343,13 +394,23 @@
     color: var(--cocoa);
     font: inherit;
     font-weight: 700;
+    text-overflow: ellipsis;
     cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  select:hover:not(:disabled) {
+    border-color: var(--berry);
+  }
+  select:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
   .ok {
     font-weight: 700;
     color: #3d7a4e;
   }
   .spin {
+    display: block;
     font-size: 1.4rem;
     line-height: 1;
   }
@@ -358,13 +419,26 @@
     animation: bob 0.35s ease-in-out infinite alternate;
   }
   .rerr {
-    flex-basis: 100%;
+    grid-column: 2 / -1;
     font-size: 0.85rem;
     color: var(--berry-ink);
+    overflow-wrap: anywhere;
   }
   .sm {
     padding-block: 0.05em;
     font-size: 0.85rem;
+  }
+
+  /* stays in reach under a long list, with the progress bar in it */
+  .dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    display: grid;
+    gap: 0.6rem;
+    margin-inline: -4px;
+    padding: 6px 4px 12px;
+    background: linear-gradient(transparent, #fff 10px);
   }
   .actions {
     display: flex;
@@ -382,24 +456,89 @@
   .merge input {
     width: 1.1rem;
     height: 1.1rem;
-    accent-color: var(--berry);
   }
   .go {
+    justify-content: center;
     padding: 0.4em 1.4em;
     font-size: 1.1rem;
   }
   .grow {
     flex: 1;
   }
-  .ready,
-  .box > .go,
+
+  /* narrow: name and remove on line 1, format and View on line 2 */
+  @media (max-width: 600px) {
+    .rows li {
+      grid-template-columns: 3.6rem minmax(0, 1fr) auto;
+    }
+    .rows .x {
+      grid-area: 1 / 3;
+      justify-self: end;
+    }
+    .rows .act {
+      grid-area: 2 / 1 / auto / 3;
+      justify-self: stretch;
+      padding-left: 0.2rem;
+    }
+    .rows .sm {
+      grid-area: 2 / 3;
+    }
+    .rows .rerr {
+      grid-column: 1 / -1;
+    }
+    select {
+      flex: 1;
+    }
+    .actions .grow {
+      display: none;
+    }
+    .actions .go {
+      flex: 1;
+    }
+  }
+
+  .fit:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    /* a very low screen scrolls the page instead of crushing the list */
+    min-height: 25rem;
+  }
+  .fit .box {
+    min-height: 0;
+  }
+  .fit .files {
+    min-height: 4rem;
+    overflow-y: auto;
+  }
+  /* rows that slide in would flash a scrollbar */
+  .fit li {
+    animation: none;
+  }
+
+  .ready {
+    align-items: center;
+    padding: 16px;
+    border: 2px solid var(--pink-100);
+    border-radius: var(--round);
+    background: var(--pink-50);
+    text-align: center;
+  }
+  .ready :global(.hop) {
+    display: inline-block;
+    font-size: 1em;
+  }
   .done {
-    align-self: center;
+    width: min(34rem, 100%);
+    margin-bottom: 0.4rem;
+    text-align: left;
+  }
+  .done li {
+    grid-template-columns: 3.6rem minmax(0, 1fr) auto;
   }
 
   .recent {
-    width: min(34rem, 100%);
-    margin: 1.4rem auto 0;
+    width: min(46rem, 100%);
+    margin: 1.6rem auto 0;
   }
   .recent-head {
     display: flex;
@@ -409,6 +548,7 @@
     color: var(--berry-ink);
   }
   .link {
+    padding: 0.2rem 0;
     font-size: 0.85rem;
     color: var(--cocoa-soft);
     text-decoration: underline dotted;
@@ -422,6 +562,7 @@
   ol li {
     display: flex;
     align-items: center;
+    padding-right: 0.4rem;
     border-radius: 14px;
     transition: background 0.15s;
   }
@@ -435,16 +576,8 @@
     align-items: center;
     gap: 0.7rem;
     padding: 0.35rem 0.6rem;
+    border-radius: 14px;
     text-align: left;
-  }
-  ol li:nth-child(4n + 2) .chip {
-    background: var(--mint);
-  }
-  ol li:nth-child(4n + 3) .chip {
-    background: var(--butter);
-  }
-  ol li:nth-child(4n + 4) .chip {
-    background: var(--latte);
   }
 
   .progress {
@@ -496,6 +629,16 @@
     font-size: 0.8rem;
     color: var(--cocoa-soft);
   }
+  /* only a slow network sits at 0% long enough to see this */
+  .slow {
+    white-space: normal;
+    animation: fade 0.3s 3s backwards;
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
   progress {
     --candy: linear-gradient(45deg, rgb(255 255 255 / 0.4) 25%, transparent 25% 50%, rgb(255 255 255 / 0.4) 50% 75%, transparent 75%), var(--berry);
     display: block;
@@ -510,17 +653,20 @@
   progress::-webkit-progress-bar {
     background: var(--pink-50);
   }
+  /* the fill moves at the speed of the strawberry on top of it */
   progress::-webkit-progress-value {
     background: var(--candy);
     background-size: 16px 16px;
     border-radius: 999px;
     animation: candy 0.6s linear infinite;
+    transition: width 0.35s ease-out;
   }
   progress::-moz-progress-bar {
     background: var(--candy);
     background-size: 16px 16px;
     border-radius: 999px;
     animation: candy 0.6s linear infinite;
+    transition: width 0.35s ease-out;
   }
   @keyframes candy {
     to {
@@ -545,5 +691,6 @@
     border-radius: 14px;
     background: var(--butter);
     font-size: 0.92rem;
+    overflow-wrap: anywhere;
   }
 </style>

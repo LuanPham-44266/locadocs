@@ -2,14 +2,13 @@
 import '@fontsource/zen-maru-gothic/latin-400.css'
 import '@fontsource/zen-maru-gothic/latin-700.css'
 import './app.css'
-import { mount } from 'svelte'
+import { hydrate, mount } from 'svelte'
 import App from './App.svelte'
 
-// index.html already painted a static copy of the shell; swap it for the live app, keeping any files picked meanwhile.
+// The build prerenders the app into index.html; take that page over in place, keeping any files picked meanwhile. Dev starts empty.
 const root = document.getElementById('app')!
 const early = [...(root.querySelector<HTMLInputElement>('input[type=file]')?.files ?? [])]
-root.replaceChildren()
-const app = mount(App, { target: root, props: { early } })
+const app = (root.firstChild ? hydrate : mount)(App, { target: root, props: { early } })
 
 console.log('%c🍓 psst… nhi()', 'color:#d7263d;font:700 16px sans-serif')
 Object.assign(globalThis, { nhi: () => import('./diag').then((m) => m.hint()) })

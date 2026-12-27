@@ -3,8 +3,8 @@
 </script>
 
 <script lang="ts">
-  import { rename, save } from '../files'
-  import { FORMATS, MAX, encode, heightFor, type Format, type Settings } from '../imagekit'
+  import { rename, save, why } from '../files'
+  import { FORMATS, MAX, encode, heightFor, warmAvif, type Format, type Settings } from '../imagekit'
 
   let { file }: { file: File } = $props()
   const url = $derived(URL.createObjectURL(file))
@@ -32,7 +32,7 @@
           ? { text: `${size(blob.size)}, ${Math.round((1 - r) * 100)}% smaller`, tone: 'good' }
           : { text: `${size(blob.size)}, ${r < 2 ? `${Math.round((r - 1) * 100)}%` : `${r.toFixed(1)}×`} bigger`, tone: 'meh' }
     } catch (err) {
-      result = { text: err instanceof Error ? err.message : String(err), tone: 'bad' }
+      result = { text: why(err), tone: 'bad' }
     } finally {
       busy = false
     }
@@ -78,7 +78,7 @@
       <div class="pills">
         {#each FORMATS as f (f)}
           <label class="pill" class:on={s.format === f}>
-            <input class="sr" type="radio" name="format" value={f} bind:group={s.format} />{f.toUpperCase()}
+            <input class="sr" type="radio" name="format" value={f} bind:group={s.format} onchange={() => f === 'avif' && warmAvif()} />{f.toUpperCase()}
           </label>
         {/each}
       </div>
@@ -257,7 +257,7 @@
       height: auto;
     }
     .stage {
-      min-height: 50vh;
+      min-height: 38dvh;
     }
     .panel {
       width: auto;
