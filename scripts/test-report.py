@@ -23,6 +23,8 @@ mine = old["Limits"] if old and "Limits" in old.sheetnames else None
 run = json.loads((RES / "vitest.json").read_text())
 mut = json.loads((RES / "mutation.json").read_text())
 bugs = json.loads((ROOT / "tests/bugs.json").read_text())
+# 1 level per test suite, named after its folder in tests/
+SUITES = list(json.loads((ROOT / "tests/suites.json").read_text()))
 
 # test.fails passes in the report because it is expected to fail, so the sheet must say so.
 gaps = {m for f in (ROOT / "tests").rglob("*.test.ts") for m in re.findall(r"test\.fails\(\s*['\"`]([A-Z]+-\d+)", f.read_text())}
@@ -35,10 +37,11 @@ for f in run["testResults"]:
         anc = t["ancestorTitles"]
         status = "Known gap" if tid in gaps else {"passed": "Pass", "failed": "FAIL"}.get(t["status"], "Skipped")
         why = re.sub(r"\x1b\[\d+m", "", t["failureMessages"][0]).split("\n")[0].replace(" // Object.is equality", "") if t["failureMessages"] else ""
-        cases.append(dict(id=tid, area=anc[0], group=anc[1] if len(anc) > 1 else "general", given=given, want=want, status=status, ms=round(t.get("duration") or 0), file=path, why=why, level="Unit" if "/unit/" in path else "Integration"))
+        cases.append(dict(id=tid, area=anc[0], group=anc[1] if len(anc) > 1 else "general", given=given, want=want, status=status, ms=round(t.get("duration") or 0), file=path, why=why, level=path.split("/")[1].capitalize()))
 cases.sort(key=lambda c: (c["id"].split("-")[0], int(c["id"].split("-")[1])))
 
 by_id = {c["id"]: c for c in cases}
+LEVELS = [s.capitalize() for s in SUITES if any(c["level"] == s.capitalize() for c in cases)]
 owner = Counter(i for b in bugs for i in b["tests"])
 problems = [f"id used twice: {i}" for i, n in Counter(c["id"] for c in cases).items() if n > 1]
 problems += [f"red test without a bug: {c['id']}" for c in cases if c["status"] == "FAIL" and not owner[c["id"]]]
@@ -80,7 +83,7 @@ summary = wb.add_worksheet("Summary")
 
 CASE = [("ID", 9, "id"), ("Feature", 24, "area"), ("Group", 26, "group"), ("Input / situation", 52, "given"), ("Expected result", 46, "want"), ("Result", 11, "status"), ("Bug no.", 8, None), ("What happened instead", 52, "why"), ("Time (ms)", 9, "ms"), ("File", 36, "file")]
 size = {}
-for level, tab in (("Unit", "#5E9E6E"), ("Integration", "#4472C4")):
+for level, tab in zip(LEVELS, ("#5E9E6E", "#4472C4", "#8E7CC3", "#E69138", "#46BDC6")):
     ws = sheet(f"{level} tests", CASE, tab)
     rows = [c for c in cases if c["level"] == level]
     size[level] = len(rows) + 1
@@ -153,7 +156,7 @@ LIMITS = [
     ("Not tested", "Real documents. Every sample is made in code, so odd files from scanners, old Office versions or other PDF tools can still find new bugs."),
     ("Not tested", "Very large files (hundreds of MB, thousands of pages), low memory phones, and the offline service worker."),
     ("Not tested", "Drawing, highlight, text and redaction tools in the PDF viewer. Only page tools, undo and save are covered."),
-    ("Mutation scope", "Not mutated: Svelte screens, src/lo.ts (LibreOffice), confetti and the AVIF worker. Screen and LibreOffice tests do not run in the mutation pass."),
+    ("Mutation scope", "Not mutated: Svelte screens, src/lo.ts (LibreOffice), confetti and the AVIF worker. Only the unit and integration suites run in the mutation pass, without the screen tests."),
     ("Mutation scope", "src/viewers/md.ts line 5 (linkify) is shown as not caught, but MHT-02 does fail when the option is turned off by hand. The file loads once per test file, so Stryker ran only the first test that loads it."),
     ("Mutation scope", "Tests that fail today are skipped in the mutation pass, because Stryker needs a green start. The score will change when the bugs are fixed."),
 ]
@@ -187,7 +190,7 @@ def table(r, first, labels, keyf):
         mine = [c for c in cases if keyf(c) == label]
         def count(status):
             parts = []
-            for lv in ("Unit", "Integration"):
+            for lv in LEVELS:
                 if first == "Level" and lv != label: continue
                 s, n = f"'{lv} tests'!", size[lv]
                 parts.append(f'COUNTIF({s}$F$2:$F${n},"{status}")' if first == "Level" else f'COUNTIFS({s}$B$2:$B${n},$A{x},{s}$F$2:$F${n},"{status}")')
@@ -205,7 +208,7 @@ def table(r, first, labels, keyf):
     ws.write_formula(r, 5, f"=IFERROR(C{x}/B{x},0)", total_p, sum(c["status"] == "Pass" for c in cases) / len(cases))
     ws.conditional_format(top, 3, r - 1, 3, {"type": "cell", "criteria": ">", "value": 0, "format": bad})
     return r + 2
-r = table(3, "Level", ["Unit", "Integration"], lambda c: c["level"])
+r = table(3, "Level", LEVELS, lambda c: c["level"])
 r = table(r, "Feature", list(dict.fromkeys(sorted(c["area"] for c in cases))), lambda c: c["area"])
 for i, h in enumerate(("Mutation", "Changes", "Caught", "Left", "", "Score")): ws.write(r, i, h, head_r if i else head)
 ws.write(r + 1, 0, "All mutated files", text)
@@ -219,7 +222,7 @@ for i, line in enumerate(("npm run test:json: runs every test and keeps the resu
     ws.write(r + i, 0, line, text)
 r += 5
 ws.write(r, 0, "Sheets", bold)
-for i, line in enumerate(("Unit tests, Integration tests: 1 row per test case, with the result of this run", "Bugs: every bug these tests found, what the app did before, and if it is fixed", "Mutation tests, Mutants left: how strong the tests are, and what they miss", "Limits: what this test set does not prove"), 1):
+for i, line in enumerate((", ".join(f"{lv} tests" for lv in LEVELS) + ": 1 row per test case, with the result of this run", "Bugs: every bug these tests found, what the app did before, and if it is fixed", "Mutation tests, Mutants left: how strong the tests are, and what they miss", "Limits: what this test set does not prove"), 1):
     ws.write(r + i, 0, line, text)
 ws.set_landscape(); ws.fit_to_pages(1, 0)
 wb.close()

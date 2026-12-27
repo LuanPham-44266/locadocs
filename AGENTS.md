@@ -18,7 +18,7 @@ Use the Node version in `.node-version`.
 ```sh
 npm ci
 npm ci --prefix telemetry         # the Worker tests import drizzle-orm from here
-npx playwright install chromium   # the integration tests run in a real browser
+npx playwright install chromium   # every suite but unit runs in a real browser
 npm run fetch-lo                  # optional, about 83 MB: LibreOffice for Exact PDF
 npm run dev
 ```
@@ -26,7 +26,7 @@ npm run dev
 Before you open a pull request, run what CI runs:
 
 ```sh
-npm run format:check && npm run lint && npm run check && npm test -- --coverage && npm run build
+npm run format:check && npm run lint && npm run check && npm test && npm run test:coverage && npm run build
 ```
 
 If you changed `telemetry/`, also run `npm run check` in that folder.
@@ -47,29 +47,41 @@ To add a convert tool, add 1 entry to `jobs`. To add a file type, add it to `src
 ## Easy to break
 
 - The build prerenders `App.svelte` into `index.html` and `main.ts` hydrates it. Code that runs while `App` or `Home` start must not touch `location`, `document` or `window` without a guard.
-- LibreOffice has 1 message port, so jobs run files one after another. Do not make `each` or `exact` parallel.
+- LibreOffice has 1 message port, so jobs run files one after another and `exactPdf` queues calls. Do not make `each` or `exact` parallel.
 - The Worker checks the exact fields of each event. Change `src/telemetry.ts` and `telemetry/index.ts` together.
 - After a change to `telemetry/schema.ts`, run `npm run generate` in `telemetry/` and commit the migration. CI fails without it. The trigger in `drizzle/0001_total.sql` is written by hand.
 - A `shortcut:` comment marks a known limit and says when to upgrade it.
 
 ## Tests
 
-| Command                         | What it does                                                          |
-| ------------------------------- | --------------------------------------------------------------------- |
-| `npm test`                      | All tests                                                             |
-| `npm test -- --coverage`        | All tests with coverage, as CI runs them. Floor in `vitest.config.ts` |
-| `npx vitest run --project unit` | Unit tests only, in Node                                              |
-| `npx vitest run -t MRG-26`      | 1 test by ID                                                          |
-| `npm run test:json`             | All tests, and saves the result to `tests/.results/vitest.json`       |
-| `npm run test:mutation`         | Stryker mutation run, saves `tests/.results/mutation.json`            |
-| `npm run test:report`           | Builds `tests/test-cases.xlsx` from both results. Needs `uv`          |
+`tests/suites.json` is the 1 list of test suites: what each checks, whether it runs in CI, and whether it needs a browser or LibreOffice. `node scripts/suites.mjs` prints it, `npm test` prints it first, and CI runs 1 check per suite, plus `coverage`.
+
+| Command                    | What it does                                                           |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `npm test`                 | All suites                                                             |
+| `npm run test:unit`        | Node only                                                              |
+| `npm run test:integration` | Screens, viewers, storage, tools                                       |
+| `npm run test:convert`     | Every file type through every tool that takes it                       |
+| `npm run test:concurrency` | Many jobs at once: hangs, mixed up results, leaks                      |
+| `npm run test:performance` | Speed limits and growth, result in `tests/.results/performance.md`     |
+| `npm run test:coverage`    | All but performance, with coverage. Its floor needs `npm run fetch-lo` |
+| `npx vitest run -t MRG-26` | 1 test by ID                                                           |
+| `npm run test:json`        | All suites, and saves the result to `tests/.results/vitest.json`       |
+| `npm run test:mutation`    | Stryker mutation run, saves `tests/.results/mutation.json`             |
+| `npm run test:report`      | Builds `tests/test-cases.xlsx` from both results. Needs `uv`           |
 
 ### Layout
 
-- `tests/unit/`: runs in Node. `worker.test.ts` runs the real migrations on in memory SQLite.
-- `tests/integration/`: runs in headless Chromium with the same isolation headers as production. Use it for anything that needs the DOM, canvas, IndexedDB or a viewer.
+- `tests/<suite>/*.test.ts`: the folder name is the suite name. `unit` runs in Node (`worker.test.ts` runs the real migrations on in memory SQLite), the others in headless Chromium with the same isolation headers as production.
 - `tests/fixtures.ts`: makes the PDF, PNG, JPEG and XLSX samples in code, and `run(id, files)` runs a job. `tests/integration/pptx.ts` makes PowerPoint files. Do not commit sample documents.
+- `tests/samples.ts`: `sample(ext, n)` for every file type, and what each tool must give back. A new tool or file type fails until it is added there, and a new tool also needs a row in `tests/performance/`.
 - `tests/bugs.json`: every bug the tests found, with cause, severity and test IDs.
+
+To add a suite, add it to `tests/suites.json`, put its tests in `tests/<name>/` and add a `test:<name>` script.
+
+### Performance limits
+
+A score is the job time divided by the time of a fixed CPU loop next to it, so it holds on slower machines. The best of 5 rounds must stay under the limit, and a red test is tried 3 times. To set a limit, run `npm run test:performance` at least 3 times each as is, under `taskset -c 0-3`, and under `systemd-run --user --scope -q -p CPUQuota=200% taskset -c 0-3`, then take 1.5 times the highest score. Raise a limit only when the tool is meant to do more work.
 
 ### Test names
 
@@ -86,19 +98,20 @@ Take the next free number of the prefix:
 - Data and images: `CXL` CSV to Excel, `CJS` CSV to JSON, `MHT` Markdown to HTML, `ENC` image conversion
 - App: `UI` screens, `VIW` viewers, `KND` file types, `FIL` file names, `JOB` job list, `REC` recent files, `SAV` saving
 - Telemetry: `TEL` client, `WRK` Worker
+- Suites: `CNV` convert, `CON` concurrency, `PRF` performance
 
 ### Rules
 
 - When a test finds a bug, fix `src`. Do not change the logic of an existing test to make it pass.
 - Add each bug to `tests/bugs.json`. The report stops if a red test has no bug, or if a test ID is in 2 bugs.
 - Mark a known limit that stays with `test.fails`, as `TXT-39` does. The report shows it as "Known gap".
-- The `EXA` tests are skipped without `npm run fetch-lo`. Run it before you change `src/lo.ts` or `public/lo/`.
+- Tests that need LibreOffice (`EXA` and some `CNV`, `CON`, `PRF`) are skipped without `npm run fetch-lo`. Run it before you change `src/lo.ts` or `public/lo/`.
 
 ### Report and mutation run
 
 - Run `test:json`, then `test:mutation`, then `test:report`. Stryker skips the tests that were red in the last `test:json`.
 - The Limits tab of `tests/test-cases.xlsx` is edited by hand and the script keeps it. Never rebuild the workbook another way. Close the file first, or the script stops.
-- The mutation run leaves out Svelte files, `src/lo.ts`, `app.test.ts` and `exactpdf.test.ts`.
+- The mutation run uses the unit and integration suites only, and leaves out Svelte files, `src/lo.ts` and `app.test.ts`.
 - `stryker.config.json` skips the `new Worker(...)` line of `src/imagekit.ts` by line number. Update the ranges when that line moves.
 
 ## Commits and releases

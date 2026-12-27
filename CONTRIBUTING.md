@@ -29,7 +29,7 @@ See the [README](README.md) for the optional Exact PDF engine (`npm run fetch-lo
 
 1. Fork the repo and create a branch from `main`.
 2. Make your change and test it in a real browser with real files.
-3. Run `npm run check` and `npm run build`. Both must pass.
+3. Run `npm run check`, `npm test` and `npm run build`. All must pass. See [AGENTS.md](AGENTS.md#tests) for the test suites.
 4. Use [Conventional Commits](https://www.conventionalcommits.org) with short titles, for example `feat(pdf): split by range` or `fix: keep accents in pdf text`.
 5. Open the pull request with what changed and why. Add a screenshot for UI changes.
 

@@ -1,0 +1,7 @@
+{
+  "unit": { "ci": true, "browser": false, "engine": false, "checks": "Logic that runs in Node: parsers, converters and the telemetry Worker." },
+  "integration": { "ci": true, "browser": true, "engine": false, "checks": "Screens, viewers, storage and tools in a real browser." },
+  "convert": { "ci": true, "browser": true, "engine": true, "checks": "Every file type through every tool that takes it, with real output checked." },
+  "concurrency": { "ci": true, "browser": true, "engine": true, "checks": "Many jobs at once finish, without hangs, mixed up results or leaks." },
+  "performance": { "ci": true, "browser": true, "engine": true, "checks": "No tool got slower than its limit, and none grows out of line with its input." }
+}
