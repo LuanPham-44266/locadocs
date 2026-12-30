@@ -164,7 +164,7 @@ export const converter = () => out, NodeType = {}`
         this.emitFile({
           type: 'asset',
           fileName: '_headers',
-          source: `/*\n${lines({ ...headers, 'Content-Security-Policy': csp, 'Content-Security-Policy-Report-Only': cspReportOnly })}\n/lo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: ${loCsp}\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/lo/engine/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
+          source: `/*\n${lines({ ...headers, 'Content-Security-Policy': csp })}\n/lo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: ${loCsp}\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/lo/engine/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
         })
       },
     },
