@@ -25,9 +25,9 @@ const cspReportOnly = "require-trusted-types-for 'script'"
 // LibreOffice's Embind glue builds functions with eval; only its own iframe and threads under /lo/ get it.
 const loCsp = csp.replace("'wasm-unsafe-eval'", "'wasm-unsafe-eval' 'unsafe-eval'").replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
-const cspFor: Connect.NextHandleFunction = (req, res, next) => {
+const cspFor = (page: string): Connect.NextHandleFunction => (req, res, next) => {
   const lo = req.url?.startsWith('/lo/')
-  res.setHeader('Content-Security-Policy', lo ? loCsp : csp)
+  res.setHeader('Content-Security-Policy', lo ? loCsp : page)
   if (!lo) res.setHeader('Content-Security-Policy-Report-Only', cspReportOnly)
   next()
 }
