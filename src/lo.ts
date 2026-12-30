@@ -92,7 +92,7 @@ const convert = async (e: Engine, file: File) => {
   }
 }
 
-export async function exactPdf(file: File, tick: Tick = () => {}, at = 0): Promise<File[]> {
+const one = async (file: File, tick: Tick, at: number): Promise<File[]> => {
   const m = manifest
   if (!m) throw new Error('Exact PDF engine is not installed (npm run fetch-lo)')
   clearTimeout(idle)
@@ -110,4 +110,12 @@ export async function exactPdf(file: File, tick: Tick = () => {}, at = 0): Promi
     // The engine holds about 1 GB; drop it when the user stops converting.
     idle = setTimeout(stop, 60_000)
   }
+}
+
+// 1 call at a time: calls share the engine's 1 port and its /tmp files, so with 2 at once the 1st never finishes.
+let last: Promise<unknown> = Promise.resolve()
+export function exactPdf(file: File, tick: Tick = () => {}, at = 0): Promise<File[]> {
+  const mine = last.then(() => one(file, tick, at))
+  last = mine.catch(() => {})
+  return mine
 }

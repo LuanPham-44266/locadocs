@@ -9,13 +9,46 @@ export const MAX = 16384
 
 export const heightFor = (img: HTMLImageElement, width: number) => Math.max(1, Math.round((width * img.naturalHeight) / img.naturalWidth))
 
-function avif(px: ImageData, quality: number): Promise<Blob> {
-  const w = new Worker(new URL('./viewers/avif.worker.ts', import.meta.url), { type: 'module' })
-  return new Promise<Blob>((ok, fail) => {
-    w.onmessage = (e) => (e.data instanceof ArrayBuffer ? ok(new Blob([e.data], { type: 'image/avif' })) : fail(new Error(e.data)))
-    w.onerror = (e) => fail(new Error(e.message || 'AVIF worker failed to load'))
-    w.postMessage({ px, quality }, [px.data.buffer])
-  }).finally(() => w.terminate())
+// Picking AVIF starts the encoder, which takes 0.2 s plus a 1.2 MB download. That worker then serves the whole run and ends soon after, which frees its memory.
+const start = () => new Worker(new URL('./viewers/avif.worker.ts', import.meta.url), { type: 'module' })
+let spare: Worker | undefined
+let idle: ReturnType<typeof setTimeout>
+// Hands the spare over, so 2 images at once never share a worker.
+const take = () => {
+  clearTimeout(idle)
+  const w = spare
+  spare = undefined
+  return w
+}
+const drop = () => take()?.terminate()
+const keep = (w: Worker, ms: number) => {
+  drop()
+  spare = w
+  w.onerror = drop
+  idle = setTimeout(drop, ms)
+}
+export function warmAvif() {
+  const w = take() ?? start()
+  w.postMessage(null)
+  keep(w, 60_000)
+}
+
+async function avif(px: ImageData, quality: number): Promise<Blob> {
+  const warm = take()
+  const w = warm ?? start()
+  let ok = false
+  try {
+    const buf = await new Promise<ArrayBuffer>((done, fail) => {
+      w.onmessage = (e) => (e.data instanceof ArrayBuffer ? done(e.data) : fail(new Error(e.data)))
+      w.onerror = (e) => fail(new Error(e.message || 'AVIF worker failed to load'))
+      w.postMessage({ px, quality }, [px.data.buffer])
+    })
+    ok = true
+    return new Blob([buf], { type: 'image/avif' })
+  } finally {
+    if (warm && ok) keep(w, 5000)
+    else w.terminate()
+  }
 }
 
 // <img> already decoded every input (SVG rasterizes, GIF gives its current frame), so one canvas path covers all.

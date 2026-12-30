@@ -1,5 +1,12 @@
-import { isRotatedGeometryRun, type LocalDocumentHandle, type PageLayout, type PageRenderRaster, type PageTextSnapshot } from '@embedpdf/engine'
-import { engine } from './viewers/pdfium'
+import {
+  isRotatedGeometryRun,
+  type LocalDocumentHandle,
+  type LocalEngine,
+  type PageLayout,
+  type PageRenderRaster,
+  type PageTextSnapshot,
+} from '@embedpdf/engine'
+import { engine, newEngine } from './viewers/pdfium'
 import { rename } from './files'
 import type { Tick } from './convert'
 
@@ -18,27 +25,53 @@ const NO_TEXT = 'No text found in this PDF. It looks scanned, so there is nothin
 // Render scale for reading glyph style: 1 misses about 1 in 3 italic words in 12pt text, 2 misses none.
 const SCALE = 2
 
-async function withDoc<T>(file: File, fn: (doc: LocalDocumentHandle, pages: PageLayout[]) => Promise<T>): Promise<T> {
-  const doc = await engine.open({ kind: 'bytes', bytes: new Uint8Array(await file.arrayBuffer()) })
+// Runs `read` on every page and returns the results in page order. A long PDF is shared with a second engine on its own core.
+// An engine has at most 2 pages in hand, so the pixels of hundreds of pages never pile up in memory.
+async function eachPage<T>(file: File, read: (doc: LocalDocumentHandle, p: PageLayout) => Promise<T>, done: (k: number, n: number) => void): Promise<T[]> {
+  const open = async (e: LocalEngine) => e.open({ kind: 'bytes', bytes: await file.arrayBuffer() })
+  const first = await open(engine)
+  let second: LocalEngine | undefined
   try {
-    return await fn(doc, (await doc.pages.list()).pages)
+    const { pages } = await first.pages.list()
+    const n = pages.length,
+      out: T[] = Array(n)
+    if (n >= 20 && navigator.hardwareConcurrency >= 4 && file.size < 1e8) second = newEngine()
+    let next = 0,
+      k = 0
+    await new Promise<void>((ok, fail) => {
+      const lane = async (doc: LocalDocumentHandle) => {
+        while (next < n) {
+          const i = next++
+          out[i] = await read(doc, pages[i])
+          done(++k, n)
+        }
+        if (k === n) ok()
+      }
+      const share = (doc: LocalDocumentHandle) => void Promise.all([lane(doc), lane(doc)]).catch(fail)
+      share(first)
+      // when it cannot start, the first engine reads every page
+      if (second) open(second).then(share, () => {})
+    })
+    return out
   } finally {
-    await doc.close()
+    second?.destroy()
+    await first.close()
   }
 }
 
 // Text offset of a character boundary: charMap anchors mark where characters stop mapping 1:1 to text.
-function offset(t: PageTextSnapshot, c: number) {
-  let a: readonly [number, number] = [0, 0]
-  for (const m of t.charMap ?? []) {
-    if (m[0] > c) break
-    a = m
+// Glyphs come in order, so each search starts at the last anchor.
+function offsets(t: PageTextSnapshot) {
+  const map = t.charMap ?? []
+  let i = 0
+  return (c: number) => {
+    while (i && map[i - 1][0] > c) i--
+    while (i < map.length && map[i][0] <= c) i++
+    return i ? map[i - 1][1] + c - map[i - 1][0] : c
   }
-  return a[1] + c - a[0]
 }
 
-function mark(px: PageRenderRaster, box: Box, c: string, size: number): Mark {
-  const d = new Uint8Array(px.data)
+function mark(px: PageRenderRaster, d: Uint8Array, box: Box, c: string, size: number): Mark {
   const b = px.transform.pageToPixels(box)
   const x0 = Math.max(0, Math.floor(b.x)),
     y0 = Math.max(0, Math.floor(b.y))
@@ -50,9 +83,11 @@ function mark(px: PageRenderRaster, box: Box, c: string, size: number): Mark {
     sxy = 0,
     syy = 0
   for (let y = y0; y < y1; y++)
-    for (let x = x0; x < x1; x++) {
-      const i = y * px.stride + x * 4
-      const v = 255 - (d[i] + d[i + 1] + d[i + 2]) / 3
+    for (let x = x0, i = y * px.stride + x * 4; x < x1; x++, i += 4) {
+      const rgb = d[i] + d[i + 1] + d[i + 2]
+      // most of a glyph's box is white paper, which adds nothing
+      if (rgb === 765) continue
+      const v = 255 - rgb / 3
       s += v
       sx += v * x
       sy += v * y
@@ -94,9 +129,10 @@ export function cleanGlyphs(gs: Glyph[]): Glyph[] {
   const fix = new Set(
     [...runs]
       .filter(([, t]) => {
-        const o = wordy(t),
-          d = wordy(unshift(t))
-        return d.n >= 4 && d.score >= 1.2 && d.score > o.score * 2 && COMMON.test(unshift(t))
+        const o = wordy(t).score
+        if (o >= 1) return false
+        const d = wordy(unshift(t))
+        return d.n >= 4 && d.score >= 1.2 && d.score > o * 2 && COMMON.test(unshift(t))
       })
       .map(([r]) => r),
   )
@@ -141,12 +177,14 @@ async function readPage(doc: LocalDocumentHandle, p: PageLayout, styled: boolean
     page.text.get(),
     styled ? page.render.raw({ viewport: { kind: 'scale', scale: SCALE }, background: 'white', includeAnnotations: false }) : undefined,
   ])
+  const at = offsets(text),
+    d = px && new Uint8Array(px.data)
   const glyphs: Glyph[] = []
   layout.runs.forEach((r, run) => {
     // shortcut: rotated text is skipped, upgrade if vertical or turned text matters.
     if (isRotatedGeometryRun(r)) return
     r.glyphs.forEach((g, k) => {
-      const t = text.text.slice(offset(text, r.start + k), offset(text, r.start + k + 1)).replace(/[\r\n]/g, '')
+      const t = text.text.slice(at(r.start + k), at(r.start + k + 1)).replace(/[\r\n]/g, '')
       // A glyph that stands for many characters (ffi, an emoji) comes once per character, with the same boxes each time.
       // Both boxes must match: TeX sets an accent and its letter in the same loose box.
       const q = r.glyphs[k - 1]
@@ -170,19 +208,15 @@ async function readPage(doc: LocalDocumentHandle, p: PageLayout, styled: boolean
     }
     w.text += t
     w.right = box.x + box.width
-    if (px && g.tight) w.marks.push(mark(px, g.tight, t, size))
+    if (px && d && g.tight) w.marks.push(mark(px, d, g.tight, t, size))
   }
+  // 8 MB of pixels a page: hand them back now, the garbage collector would let hundreds of MB pile up first
+  ;(px?.data as { transfer?(n: 0): void })?.transfer?.(0)
   const turned = p.rotation === 90 || p.rotation === 270
   return { width: turned ? p.size.height : p.size.width, height: turned ? p.size.width : p.size.height, words }
 }
 
-// Pages finish out of order under Promise.all, so progress counts completions.
-function counter(tick: Tick, pages: number, steps: number, verb: string) {
-  let k = 0
-  return <T>(v: T) => (tick(++k / steps, `${verb} page ${k} of ${pages}`), v)
-}
-
-const median = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1]
+const median = (a: number[]) => Float64Array.from(a).sort()[a.length >> 1]
 
 // Each glyph is compared with the median of the same character across the document, which is mostly regular text.
 function style(words: Word[]) {
@@ -271,10 +305,11 @@ const main = (m: Map<number, number>) => [...m].reduce((a, b) => (b[1] > a[1] ? 
 
 export async function toWord(file: File, tick: Tick = () => {}): Promise<File> {
   const [pages, d] = await Promise.all([
-    withDoc(file, (doc, ls) => {
-      const done = counter(tick, ls.length, ls.length + 1, 'Reading')
-      return Promise.all(ls.map((p) => readPage(doc, p, true).then(done)))
-    }),
+    eachPage(
+      file,
+      (doc, p) => readPage(doc, p, true),
+      (k, n) => tick(k / (n + 1), `Reading page ${k} of ${n}`),
+    ),
     import('docx'),
   ])
   const words = pages.flatMap((p) => p.words)
@@ -344,20 +379,14 @@ export async function toWord(file: File, tick: Tick = () => {}): Promise<File> {
 
 export async function toImages(file: File, tick: Tick = () => {}): Promise<File[]> {
   const [pngs, { zipSync }] = await Promise.all([
-    withDoc(file, (doc, ls) => {
-      const done = counter(tick, ls.length, ls.length > 1 ? ls.length + 1 : 1, 'Rendering')
-      return Promise.all(
-        ls.map(async (p) =>
-          done(
-            new Uint8Array(
-              await (
-                await (await doc.page(p.ref).render.image({ viewport: { kind: 'scale', scale: 2 }, rotation: p.rotation, format: 'png' })).blob()
-              ).arrayBuffer(),
-            ),
-          ),
-        ),
-      )
-    }),
+    eachPage(
+      file,
+      async (doc, p) => {
+        const image = await doc.page(p.ref).render.image({ viewport: { kind: 'scale', scale: 2 }, rotation: p.rotation, format: 'png' })
+        return new Uint8Array(await (await image.blob()).arrayBuffer())
+      },
+      (k, n) => tick(k / (n > 1 ? n + 1 : 1), `Rendering page ${k} of ${n}`),
+    ),
     import('fflate'),
   ])
   const name = (i: number) => rename(file.name, `-p${i + 1}`, 'png')
@@ -369,10 +398,11 @@ export async function toImages(file: File, tick: Tick = () => {}): Promise<File[
 }
 
 export async function toText(file: File, tick: Tick = () => {}): Promise<File> {
-  const pages = await withDoc(file, (doc, ls) => {
-    const done = counter(tick, ls.length, ls.length, 'Reading')
-    return Promise.all(ls.map((p) => readPage(doc, p, false).then(done)))
-  })
+  const pages = await eachPage(
+    file,
+    (doc, p) => readPage(doc, p, false),
+    (k, n) => tick(k / n, `Reading page ${k} of ${n}`),
+  )
   if (!pages.some((p) => p.words.length)) throw new Error(NO_TEXT)
   const texts = pages.map((p) =>
     paragraphs(lines(p.words))

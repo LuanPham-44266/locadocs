@@ -9,11 +9,13 @@ const red = existsSync(report)
   ? (JSON.parse(readFileSync(report, 'utf8')) as Report).testResults.flatMap((f) => f.assertionResults.filter((t) => t.status === 'failed').map((t) => t.title))
   : []
 
+// Only the unit and integration suites: the other 3 are slow end to end checks, too costly to run once per mutant.
+const mutated = base.test!.projects!.filter((p) => ['unit', 'integration'].includes((p as { test: { name: string } }).test.name))
 // Stryker links node_modules into its sandbox, so Vite must serve files from outside its root.
-const projects = base.test!.projects!.map((p) =>
+const projects = mutated.map((p) =>
   mergeConfig(p as object, {
     server: { fs: { strict: false } },
-    test: { provide: { red }, setupFiles: ['tests/skip-red.ts'], exclude: ['**/exactpdf.test.ts', '**/app.test.ts'] },
+    test: { provide: { red }, setupFiles: ['tests/skip-red.ts'], exclude: ['**/app.test.ts'] },
   }),
 )
 export default { test: { projects } }

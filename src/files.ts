@@ -9,6 +9,12 @@ export function save(files: File[]) {
 // "report.final.pdf" -> "report.final-merged.pdf"; a leading dot is part of the name: ".md" -> ".md.html"
 export const rename = (name: string, suffix: string, ext: string) => `${name.replace(/(?!^)\.[^.]+$/, '')}${suffix}.${ext}`
 
+// Browsers word a chunk that never arrived in 3 ways, all of them about modules; say what to do instead.
+export const why = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e)
+  return /dynamically imported module|module script failed/i.test(m) ? 'The connection dropped while loading this tool. Check it and try again.' : m
+}
+
 export const bytes = (b: number) => (b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`)
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)

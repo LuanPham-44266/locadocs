@@ -1,8 +1,10 @@
 import * as docx from 'docx'
+import { strToU8, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Kind } from '../../src/kind'
 import { viewers, warmEngine } from '../../src/viewers'
 import { table } from '../../src/viewers/table'
+import { loadAsync } from '../../src/viewers/zip'
 import { toText } from '../../src/pdfconvert'
 import { fileOf, lockedPdf, pdf, png, rawXlsx, textPdf, write } from '../fixtures'
 import { pptx } from './pptx'
@@ -33,6 +35,40 @@ const saved = () => {
 }
 
 describe('File viewers', () => {
+  describe('zip reader', () => {
+    const parts = { 'a.txt': strToU8('một ♡'), 'raw.bin': [new Uint8Array([1, 2, 3]), { level: 0 }] as const, 'dir/': new Uint8Array() }
+    const text = async (b: Uint8Array) => (await loadAsync(fileOf(b, 'a.zip'))).file('a.txt')?.async('string')
+    // byte offset of the first central directory entry
+    const central = (b: Uint8Array) => b.findIndex((_, i) => b[i] === 0x50 && b[i + 1] === 0x4b && b[i + 2] === 1 && b[i + 3] === 2)
+    test('VIW-46 | deflated, stored and folder entries, with bytes before the archive | every entry reads back', async () => {
+      const zip = await loadAsync(fileOf(new Uint8Array([...strToU8('junk'), ...zipSync(parts)]), 'a.zip'))
+      expect(await zip.file('a.txt')!.async('string')).toBe('một ♡')
+      expect(await zip.file('raw.bin')!.async('uint8array')).toEqual(new Uint8Array([1, 2, 3]))
+      expect([zip.file('dir/'), zip.file('none'), Object.keys(zip.files)]).toEqual([null, null, ['a.txt', 'raw.bin', 'dir/']])
+    })
+    test('VIW-47 | zip64 archive | sizes and offsets come from the 64 bit fields', async () => {
+      const b = zipSync({ 'a.txt': strToU8('hi') })
+      const end = b.length - 22
+      const v = new DataView(b.buffer, b.byteOffset)
+      const z = new DataView(new ArrayBuffer(56))
+      z.setUint32(0, 0x06064b50, true)
+      z.setBigUint64(40, BigInt(v.getUint32(end + 12, true)), true)
+      z.setBigUint64(48, BigInt(v.getUint32(end + 16, true)), true)
+      v.setUint32(end + 16, 0xffffffff, true)
+      expect(await text(new Uint8Array([...b.slice(0, end), ...new Uint8Array(z.buffer), ...b.slice(end)]))).toBe('hi')
+    })
+    test('VIW-48 | encrypted, unknown compression, cut and not a zip | each says why', async () => {
+      const broken = (at: number, value: number) => {
+        const b = zipSync({ 'a.txt': strToU8('hi') })
+        b[central(b) + at] = value
+        return b
+      }
+      await expect(text(broken(8, 1))).rejects.toThrow('Encrypted zip')
+      await expect(text(broken(10, 99))).rejects.toThrow('compression 99 unknown')
+      await expect(text(zipSync(parts).slice(0, 60))).rejects.toThrow('Corrupted zip')
+      await expect(text(strToU8('hello, this is only some text'))).rejects.toThrow('is this a zip file')
+    })
+  })
   describe('table', () => {
     const cells = (t: HTMLElement) => [...t.querySelectorAll('tr')].map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent))
     test('VIW-01 | text, number, false, date, empty | readable text', () =>
